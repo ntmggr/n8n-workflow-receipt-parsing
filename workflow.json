@@ -1,0 +1,638 @@
+{
+    "name": "Receipt Scanner - Automated OCR & Categorization",
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "nodes": [
+        {
+            "parameters": {
+                "triggerOn": "specificFolder",
+                "folderToWatch": "={{ $env.RECEIPTS_UPLOAD_FOLDER_ID || '1j0cdezXP8JFb5NO2wd92Q4fKlSfDTg_f' }}",
+                "event": "fileCreated",
+                "pollTimes": {
+                    "item": [
+                        {
+                            "mode": "everyDay",
+                            "hour": 10,
+                            "minute": 0
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "drive-trigger",
+            "name": "Watch for New Receipts",
+            "type": "n8n-nodes-base.googleDriveTrigger",
+            "typeVersion": 1,
+            "position": [
+                250,
+                300
+            ],
+            "credentials": {
+                "googleDriveOAuth2Api": "={{$credentials.googleDriveOAuth2Api}}"
+            }
+        },
+        {
+            "parameters": {
+                "operation": "download",
+                "fileId": "={{$json.id}}"
+            },
+            "id": "download-file",
+            "name": "Download File",
+            "type": "n8n-nodes-base.googleDrive",
+            "typeVersion": 3,
+            "position": [
+                1050,
+                300
+            ],
+            "credentials": {
+                "googleDriveOAuth2Api": "={{$credentials.googleDriveOAuth2Api}}"
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "options": {
+                        "caseSensitive": false
+                    },
+                    "conditions": [
+                        {
+                            "id": "format-check",
+                            "leftValue": "={{ $json.mimeType || $json.name }}",
+                            "rightValue": "image/jpeg|image/jpg|image/png|application/pdf|image/tiff",
+                            "operator": {
+                                "type": "string",
+                                "operation": "regex",
+                                "singleValue": true
+                            }
+                        }
+                    ],
+                    "combinator": "and"
+                },
+                "options": {}
+            },
+            "id": "check-file-format",
+            "name": "Check File Format",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [
+                1150,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "analyzeExpense",
+                "binaryData": true,
+                "binaryPropertyName": "data"
+            },
+            "id": "textract",
+            "name": "AWS Textract",
+            "type": "n8n-nodes-base.awsTextract",
+            "typeVersion": 1,
+            "position": [
+                1350,
+                200
+            ],
+            "credentials": {
+                "aws": "={{$credentials.aws}}"
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "options": {
+                        "caseSensitive": false
+                    },
+                    "conditions": [
+                        {
+                            "id": "heic-check",
+                            "leftValue": "={{ $json.mimeType || $json.name }}",
+                            "rightValue": "heic|heif",
+                            "operator": {
+                                "type": "string",
+                                "operation": "regex",
+                                "singleValue": true
+                            }
+                        }
+                    ],
+                    "combinator": "and"
+                },
+                "options": {}
+            },
+            "id": "check-if-heic",
+            "name": "Check if HEIC",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [
+                1350,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "mode": "runOnceForEachItem",
+                "jsCode": "// Convert HEIC to JPEG using pure JavaScript (no system dependencies!)\n// Uses heic-convert npm package - works in any n8n installation\n\n// NOTE: You need to install heic-convert in your n8n installation:\n// If running n8n with npm: npm install heic-convert --save\n// If running in Docker: see instructions in workflow notes\n\nconst heicConvert = require('heic-convert');\n\n// Get binary data from the downloaded file\nconst binaryData = $input.item.binary.data;\nif (!binaryData) {\n  throw new Error('No binary data found in input');\n}\n\n// Convert base64 to buffer\nconst heicBuffer = Buffer.from(binaryData.data, 'base64');\n\nconsole.log(`Converting HEIC image (${heicBuffer.length} bytes)...`);\n\ntry {\n  // Convert HEIC to JPEG\n  const jpegBuffer = await heicConvert({\n    buffer: heicBuffer,\n    format: 'JPEG',\n    quality: 0.95  // 95% quality\n  });\n  \n  console.log(`\u2705 Conversion successful! JPEG size: ${jpegBuffer.length} bytes`);\n  \n  // Get original file info from trigger\n  let originalFileId = '';\n  try {\n    const allItems = $input.all();\n    // Look through execution data to find the trigger output\n    for (const item of allItems) {\n      if (item.json.id) {\n        originalFileId = item.json.id;\n        break;\n      }\n    }\n    \n    // Fallback: try to get from trigger node directly\n    if (!originalFileId) {\n      const triggerItem = $('Watch for New Receipts').first();\n      if (triggerItem && triggerItem.json && triggerItem.json.id) {\n        originalFileId = triggerItem.json.id;\n      }\n    }\n  } catch (e) {\n    console.error('Could not get original file ID:', e.message);\n  }\n  \n  // Return with converted JPEG data\n  return {\n    json: {\n      originalFileId: originalFileId,\n      converted: true,\n      originalFormat: 'HEIC',\n      newFormat: 'JPEG',\n      originalSize: heicBuffer.length,\n      convertedSize: jpegBuffer.length\n    },\n    binary: {\n      data: {\n        data: jpegBuffer.toString('base64'),\n        mimeType: 'image/jpeg',\n        fileName: 'converted.jpg',\n        fileExtension: 'jpg'\n      }\n    }\n  };\n  \n} catch (error) {\n  console.error('\u274c HEIC conversion failed:', error.message);\n  throw new Error(`HEIC conversion failed: ${error.message}. Make sure heic-convert is installed.`);\n}"
+            },
+            "id": "convert-heic",
+            "name": "Convert HEIC to JPEG",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1550,
+                500
+            ],
+            "notes": "\u2728 Pure JavaScript HEIC conversion - NO system dependencies!\n\n\ud83d\udce6 INSTALLATION REQUIRED:\n\n1\ufe0f\u20e3 npm-based n8n:\n   cd /path/to/n8n\n   npm install heic-convert\n\n2\ufe0f\u20e3 Docker (via Dockerfile):\n   FROM n8nio/n8n:latest\n   USER node\n   RUN cd /usr/local/lib/node_modules/n8n && npm install heic-convert\n\n3\ufe0f\u20e3 Docker (via docker-compose):\n   version: '3'\n   services:\n     n8n:\n       image: n8nio/n8n:latest\n       entrypoint: >\n         sh -c '\n         npm install -g heic-convert &&\n         n8n start\n         '\n\n4\ufe0f\u20e3 Kubernetes (init container):\n   See n8n/docker/k8s-init-container.yaml\n\n\u2705 Pros:\n\u2022 No Docker image rebuild needed\n\u2022 Works on any platform\n\u2022 Pure JavaScript (portable)\n\n\u26a0\ufe0f Note: First conversion may be slow (~10s) while loading WebAssembly"
+        },
+        {
+            "parameters": {
+                "channel": "={{ $env.SLACK_CHANNEL || '#receipts' }}",
+                "text": "=\u26a0\ufe0f *Unsupported File Format*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n*\ud83d\udcc4 File:* {{ $json.name }}\n*\ud83d\udccb Format:* {{ $json.mimeType || 'Unknown' }}\n*\ud83d\udcc2 Extension:* {{ $json.name.split('.').pop().toUpperCase() }}\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n\n\u274c **This file format cannot be processed**\n\n\u2705 **Supported formats:**\n\u2022 JPEG/JPG\n\u2022 PNG\n\u2022 PDF\n\u2022 TIFF\n\u2022 HEIC/HEIF (auto-converted)\n\n\ud83d\udca1 **This format is not supported and cannot be converted automatically.**",
+                "otherOptions": {}
+            },
+            "id": "slack-unsupported-format",
+            "name": "Slack Unsupported Format",
+            "type": "n8n-nodes-base.slack",
+            "typeVersion": 2.1,
+            "position": [
+                1550,
+                600
+            ],
+            "credentials": {
+                "slackApi": "={{$credentials.slackApi}}"
+            }
+        },
+        {
+            "parameters": {
+                "functionCode": "// Extract structured data from AWS Textract AnalyzeExpense\n// Maps Textract field names to Google Sheets columns\nconst inputData = items[0]?.json || $input.all()[0]?.json || $json;\n\n// Initialize with exact field names that match Google Sheets columns\nlet parsedData = {\n  Date: '',\n  Merchant: '',\n  Location: '',\n Currency: 'EUR', // Default to EUR for European receipts\n  Tax: '',\n  Total: '',\n  Category: 'Uncategorized'\n};\n\nlet originalFileId = '';\n\ntry {\n  // Get original file ID from trigger\n  try {\n    const triggerNode = $('Watch for New Receipts').first();\n    if (triggerNode && triggerNode.json && triggerNode.json.id) {\n      originalFileId = triggerNode.json.id;\n      console.log('Got file ID from trigger:', originalFileId);\n    } else {\n      // Fallback: try to get from Download node\n      const downloadNode = $('Download File').first();\n      if (downloadNode && downloadNode.json && downloadNode.json.id) {\n        originalFileId = downloadNode.json.id;\n        console.log('Got file ID from Download node:', originalFileId);\n      }\n    }\n  } catch (e) {\n    console.error('Could not get original file ID:', e);\n  }\n  \n  if (!originalFileId) {\n    console.error('WARNING: No file ID found! File move will fail.');\n  }\n\n  console.log('Processing Textract AnalyzeExpense response');\n  console.log('Input data keys:', Object.keys(inputData));\n\n  // Handle FLATTENED format (direct key-value pairs)\n  if (inputData.NAME || inputData.VENDOR_NAME || inputData.TOTAL) {\n    console.log('Detected flattened Textract format');\n    \n    // Merchant/Vendor (prefer NAME, fallback to VENDOR_NAME)\n    parsedData.Merchant = inputData.NAME || inputData.VENDOR_NAME || '';\n    \n    // Location/Address\n    parsedData.Location = inputData.ADDRESS || inputData.VENDOR_ADDRESS || inputData.STREET_ADDRESS || '';\n    \n    // Date\n    parsedData.Date = inputData.INVOICE_RECEIPT_DATE || '';\n    \n    // Total Amount (prefer TOTAL, fallback to AMOUNT_PAID)\n    let totalValue = inputData.TOTAL || inputData.AMOUNT_PAID || '';\n    // Replace comma with period for European format (7,00 -> 7.00)\n    parsedData.Total = totalValue.replace(',', '.').replace(/[^0-9.]/g, '');\n    \n    // Tax\n    let taxValue = inputData.TAX || '';\n    parsedData.Tax = taxValue.replace(',', '.').replace(/[^0-9.]/g, '');\n    \n    console.log('Extracted from flat format:');\n    console.log('- Merchant:', parsedData.Merchant);\n    console.log('- Date:', parsedData.Date);\n    console.log('- Total:', parsedData.Total);\n    console.log('- Tax:', parsedData.Tax);\n  }\n  // Handle NESTED format (ExpenseDocuments structure)\n  else if (inputData.ExpenseDocuments && Array.isArray(inputData.ExpenseDocuments)) {\n    console.log('Detected nested ExpenseDocuments format');\n    const doc = inputData.ExpenseDocuments[0];\n    \n    if (doc && doc.SummaryFields && Array.isArray(doc.SummaryFields)) {\n      console.log('Available Textract fields:', doc.SummaryFields.map(f => f.Type?.Text).join(', '));\n      \n      doc.SummaryFields.forEach(field => {\n        if (!field.Type || !field.Type.Text) return;\n        \n        const fieldType = field.Type.Text;\n        const value = field.ValueDetection?.Text || '';\n        \n        // Merchant/Vendor mapping\n        if (fieldType === 'NAME' || fieldType === 'VENDOR_NAME') {\n          parsedData.Merchant = value;\n        }\n        // Location/Address mapping\n        else if (fieldType === 'ADDRESS' || fieldType === 'VENDOR_ADDRESS' || fieldType === 'STREET_ADDRESS') {\n          parsedData.Location = value;\n        }\n        // Date mapping\n        else if (fieldType === 'INVOICE_RECEIPT_DATE') {\n          parsedData.Date = value;\n        }\n        // Total Amount mapping\n        else if (fieldType === 'TOTAL' || fieldType === 'AMOUNT_PAID') {\n          parsedData.Total = value.replace(',', '.').replace(/[^0-9.]/g, '');\n        }\n        // Tax mapping\n        else if (fieldType === 'TAX') {\n          parsedData.Tax = value.replace(',', '.').replace(/[^0-9.]/g, '');\n        }\n      });\n    }\n  }\n  \n  // Detect currency from the full document\n  const fullText = JSON.stringify(inputData);\n  if (fullText.includes('EUR') || fullText.includes('\u20ac')) {\n    parsedData.Currency = 'EUR';\n  } else if (fullText.includes('GBP') || fullText.includes('\u00a3')) {\n    parsedData.Currency = 'GBP';\n  } else if (fullText.includes('USD') || fullText.includes('$')) {\n    parsedData.Currency = 'USD';\n  }\n\n  console.log('Final parsed data:', parsedData);\n\n} catch (error) {\n  console.error('Error extracting data:', error);\n  console.error('Input data:', JSON.stringify(inputData, null, 2));\n}\n\n// Validate required fields for Google Sheets\nconst requiredFields = ['Date', 'Merchant', 'Total'];\nlet isValid = true;\nlet missingFields = [];\n\nrequiredFields.forEach(f => {\n  if (!parsedData[f] || parsedData[f].toString().trim() === '') {\n    isValid = false;\n    missingFields.push(f);\n  }\n});\n\nif (!isValid) {\n  console.error('Missing required fields:', missingFields.join(', '));\n}\n\nconsole.log('Validation result:', isValid);\n\n// Return data formatted for Google Sheets columns: Date, Merchant, Total, Currency, Tax, Category\nreturn [{ json: { ...parsedData, valid: isValid, originalFileId: originalFileId, rawTextractData: inputData } }];"
+            },
+            "id": "prepare-text",
+            "name": "Parse Receipt Fields",
+            "type": "n8n-nodes-base.function",
+            "typeVersion": 1,
+            "position": [
+                1450,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "functionCode": "// Categorize receipt based on merchant name and amount patterns\nconst merchant = ($json.Merchant || '').toUpperCase();\nconst total = parseFloat($json.Total || 0);\n\n// Category keywords mapping\nconst categories = {\n  'Housing': ['RENT', 'MORTGAGE', 'PROPERTY', 'LANDLORD', 'REAL ESTATE', 'HOME DEPOT', 'LOWES', 'IKEA'],\n  'Utilities': ['ELECTRIC', 'WATER', 'GAS', 'INTERNET', 'PHONE', 'MOBILE', 'TELECOM', 'VODAFONE', 'AT&T', 'VERIZON', 'COMCAST'],\n  'Transportation': ['GAS', 'FUEL', 'SHELL', 'BP', 'EXXON', 'CHEVRON', 'MOBIL', 'UBER', 'LYFT', 'TAXI', 'PARKING', 'METRO', 'TRANSIT', 'INSURANCE', 'AUTO', 'CAR WASH', 'REPAIR'],\n  'Food': ['RESTAURANT', 'CAFE', 'COFFEE', 'STARBUCKS', 'MCDONALD', 'BURGER', 'PIZZA', 'FOOD', 'GROCERY', 'SUPERMARKET', 'MARKET', 'DELI', 'BAKERY', 'BAR', 'PUB', 'DINING', 'GELATO', 'ICE CREAM'],\n  'Personal Care': ['SALON', 'HAIRCUT', 'BARBER', 'SPA', 'GYM', 'FITNESS', 'YOGA', 'COSMETIC', 'BEAUTY', 'PHARMACY'],\n  'Healthcare': ['DOCTOR', 'HOSPITAL', 'CLINIC', 'MEDICAL', 'PHARMACY', 'CVS', 'WALGREENS', 'PRESCRIPTION', 'HEALTH', 'DENTAL', 'DENTIST'],\n  'Debt Payments': ['LOAN', 'CREDIT CARD', 'BANK PAYMENT', 'DEBT'],\n  'Entertainment': ['CINEMA', 'MOVIE', 'THEATER', 'CONCERT', 'GAME', 'SPOTIFY', 'APPLE MUSIC', 'STEAM', 'PLAYSTATION', 'XBOX', 'HOBBY'],\n  'Household': ['CLEANING', 'FURNITURE', 'HOME GOODS', 'BED BATH', 'TARGET', 'WALMART', 'AMAZON'],\n  'Gifts': ['GIFT', 'PRESENT', 'FLOWERS', 'JEWELRY'],\n  'Subscriptions': ['SUBSCRIPTION', 'NETFLIX', 'HULU', 'DISNEY', 'HBO', 'AMAZON PRIME', 'SPOTIFY', 'YOUTUBE', 'SOFTWARE', 'MEMBERSHIP', 'ANNUAL FEE']\n};\n\n// Default category\nlet assignedCategory = 'Uncategorized';\n\n// Check merchant name against category keywords\nfor (const [category, keywords] of Object.entries(categories)) {\n  for (const keyword of keywords) {\n    if (merchant.includes(keyword)) {\n      assignedCategory = category;\n      break;\n    }\n  }\n  if (assignedCategory !== 'Uncategorized') break;\n}\n\nconsole.log('Merchant:', $json.Merchant);\nconsole.log('Assigned Category:', assignedCategory);\n\n// Return data with assigned category\nreturn [{\n  json: {\n    ...$json,\n    Category: assignedCategory\n  }\n}];"
+            },
+            "id": "categorize-receipt",
+            "name": "Categorize Receipt",
+            "type": "n8n-nodes-base.function",
+            "typeVersion": 1,
+            "position": [
+                1650,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": [
+                    {
+                        "value1": "={{$json[\"valid\"]}}",
+                        "operation": "equal",
+                        "value2": true
+                    }
+                ]
+            },
+            "id": "if-valid",
+            "name": "IF Valid",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1850,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "functionCode": "// Pass through all data from previous node\n// Google Sheets will map only the columns we specify\n// originalFileId is preserved for Move/Delete operations\n// Category already assigned by Categorize Receipt node\n\nreturn [{\n  json: {\n    Date: $json.Date || '',\n    Merchant: $json.Merchant || '',\n    Location: $json.Location || '',\n    Total: $json.Total || '',\n    Currency: $json.Currency || 'EUR',\n    Tax: $json.Tax || '',\n    Category: $json.Category || 'Uncategorized',  // Already categorized\n    originalFileId: $json.originalFileId  // Keep for file operations\n  }\n}];"
+            },
+            "id": "clean-data",
+            "name": "Clean Data for Sheets",
+            "type": "n8n-nodes-base.function",
+            "typeVersion": 1,
+            "position": [
+                2150,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "mode": "id",
+                    "value": "={{ $env.GOOGLE_SHEETS_ID || '1l1bQajXByP9g3AZJzq8edW0Hm6yRlV6urslUFrinCZk' }}"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "mode": "name",
+                    "value": "Sheet1"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Date": "={{ $json.Date }}",
+                        "Merchant": "={{ $json.Merchant }}",
+                        "Location": "={{ $json.Location }}",
+                        "Total": "={{ $json.Total }}",
+                        "Currency": "={{ $json.Currency }}",
+                        "Tax": "={{ $json.Tax }}",
+                        "Category": "={{ $json.Category }}"
+                    }
+                },
+                "options": {}
+            },
+            "id": "sheets-append",
+            "name": "Google Sheets Append",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                2250,
+                200
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": "={{$credentials.googleSheetsOAuth2Api}}"
+            }
+        },
+        {
+            "parameters": {
+                "channel": "={{ $env.SLACK_CHANNEL || '#receipts' }}",
+                "text": "=\u2705 *Receipt Successfully Processed*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n*\ud83c\udfea Merchant:* {{ $json.Merchant }}\n*\ud83d\udccd Location:* {{ $json.Location || 'N/A' }}\n*\ud83d\udcc5 Date:* {{ $json.Date }}\n*\ud83d\udcb0 Amount:* {{ $json.Total }} {{ $json.Currency }}\n*\ud83d\udcb3 Tax:* {{ $json.Tax || 'N/A' }} {{ $json.Currency }}\n*\ud83d\udcc2 Category:* {{ $json.Category }}\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n_Added to Google Sheets and archived_",
+                "otherOptions": {}
+            },
+            "id": "slack-success",
+            "name": "Slack Notification",
+            "type": "n8n-nodes-base.slack",
+            "typeVersion": 1,
+            "position": [
+                2250,
+                400
+            ],
+            "credentials": {
+                "slackApi": "={{$credentials.slackApi}}"
+            }
+        },
+        {
+            "parameters": {
+                "operation": "move",
+                "fileId": {
+                    "__rl": true,
+                    "mode": "id",
+                    "value": "={{ $json.originalFileId }}"
+                },
+                "folderId": {
+                    "__rl": true,
+                    "mode": "id",
+                    "value": "={{ $env.RECEIPTS_PROCESSED_FOLDER_ID || '1GBbcNy4lhPQWchcfCd7uDUopJrWq9bPM' }}"
+                }
+            },
+            "id": "move-file",
+            "name": "Move to Processed Folder",
+            "type": "n8n-nodes-base.googleDrive",
+            "typeVersion": 3,
+            "position": [
+                2450,
+                300
+            ],
+            "credentials": {
+                "googleDriveOAuth2Api": "={{$credentials.googleDriveOAuth2Api}}"
+            }
+        },
+        {
+            "parameters": {
+                "functionCode": "// Check if file is older than 30 days before deleting\nconst fileId = $json.id || $json.originalFileId || $json.fileId;\n\n// Get file creation date from trigger node\nlet fileCreatedTime;\ntry {\n  const triggerData = $('Watch for New Receipts').first().json;\n  fileCreatedTime = triggerData.createdTime || triggerData.createdDate;\n} catch (e) {\n  console.log('Could not get file creation time from trigger');\n}\n\n// If we have createdTime, check if it's older than 30 days\nif (fileCreatedTime) {\n  const createdDate = new Date(fileCreatedTime);\n  const thirtyDaysAgo = new Date();\n  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);\n  \n  if (createdDate > thirtyDaysAgo) {\n    console.log('File is less than 30 days old, skipping delete');\n    console.log('Created:', createdDate.toISOString());\n    console.log('30 days ago:', thirtyDaysAgo.toISOString());\n    return []; // Return empty array to skip delete\n  }\n  \n  console.log('File is older than 30 days, proceeding with delete');\n  console.log('Created:', createdDate.toISOString());\n} else {\n  console.log('No creation time found, skipping delete for safety');\n  return []; // Skip delete if we can't determine age\n}\n\nreturn [{ json: { fileIdToDelete: fileId, ...($json) } }];"
+            },
+            "id": "debug-file-id",
+            "name": "Check File Age (30 days)",
+            "type": "n8n-nodes-base.function",
+            "typeVersion": 1,
+            "position": [
+                2550,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "delete",
+                "fileId": "={{ $json.fileIdToDelete }}"
+            },
+            "id": "f9543e85-31eb-4ac5-92e4-aecad62d6e19",
+            "name": "Delete Image",
+            "type": "n8n-nodes-base.googleDrive",
+            "typeVersion": 3,
+            "position": [
+                2750,
+                300
+            ],
+            "credentials": {
+                "googleDriveOAuth2Api": "={{$credentials.googleDriveOAuth2Api}}"
+            }
+        },
+        {
+            "parameters": {
+                "channel": "={{ $env.SLACK_CHANNEL || '#receipts' }}",
+                "text": "=\u274c *Receipt Processing Failed*\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n*\u26a0\ufe0f Issue:* Missing required fields\n*\ud83d\udcc4 File ID:* {{ $json.originalFileId }}\n\n*Extracted Data:*\n\u2022 Merchant: {{ $json.Merchant || '_Not found_' }}\n\u2022 Location: {{ $json.Location || '_Not found_' }}\n\u2022 Date: {{ $json.Date || '_Not found_' }}\n\u2022 Total: {{ $json.Total || '_Not found_' }}\n\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n_File moved to processed folder. Please review manually._",
+                "otherOptions": {}
+            },
+            "id": "slack-failure",
+            "name": "Slack Failure Notification",
+            "type": "n8n-nodes-base.slack",
+            "typeVersion": 1,
+            "position": [
+                2250,
+                600
+            ],
+            "credentials": {
+                "slackApi": "={{$credentials.slackApi}}"
+            }
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\udccc Google Drive Setup Required\n\n**Nodes:** Watch for New Receipts, Download File, Move to Processed Folder, Delete Image\n\n**Credentials:** Google Drive OAuth2 API\n\n\u26a0\ufe0f **Required Scopes:**\n- View and manage Google Drive files\n- View and manage files created by this app\n\n\ud83d\udca1 **Tip:** See README.md for setup guide",
+                "height": 300,
+                "width": 360,
+                "color": 4
+            },
+            "id": "sticky-google-drive",
+            "name": "Google Drive Credentials",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                180,
+                420
+            ]
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\udccc AWS Textract Setup Required\n\n**Node:** AWS Textract\n\n**Credentials:** AWS Account\n\n\ud83d\udca1 **Options:**\n- Use IAM Role (recommended for K8s/ECS)\n- OR use Access Key + Secret Key\n\n\u26a0\ufe0f **Required Permission:** `textract:AnalyzeExpense`\n\n\ud83d\udcdd **Tip:** See README.md for credential setup",
+                "height": 300,
+                "width": 340,
+                "color": 6
+            },
+            "id": "sticky-aws",
+            "name": "AWS Credentials",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                1180,
+                420
+            ]
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\udccc Google Sheets Setup Required\n\n**Node:** Google Sheets Append\n\n**Credentials:** Google Sheets OAuth2 API\n\n\u26a0\ufe0f **Setup:**\n1. Enable Google Sheets API in Google Cloud Console\n2. Create OAuth2 credentials\n3. Authorize the connection in n8n\n\n\ud83d\udcca **Sheet Structure:**\nColumns: Date | Merchant | Location | Total | Currency | Tax | Category\n\n\ud83d\udca1 **Tip:** See README.md for complete setup guide",
+                "height": 340,
+                "width": 360,
+                "color": 3
+            },
+            "id": "sticky-sheets",
+            "name": "Google Sheets Credentials",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                2180,
+                -180
+            ]
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\udccc Slack Setup Required\n\n**Nodes:** Slack Notification, Slack Failure Notification\n\n**Credentials:** Slack API\n\n\u26a0\ufe0f **Required Scopes:**\n- `chat:write`\n- `chat:write.public`\n\n\ud83d\udcac **Channel:** Set via `SLACK_CHANNEL` env var\n\n\ud83d\udca1 **Tip:** See README.md for Slack app setup",
+                "height": 300,
+                "width": 340,
+                "color": 5
+            },
+            "id": "sticky-slack",
+            "name": "Slack Credentials",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                2180,
+                900
+            ]
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\udd27 Environment Variables\n\nSet these in your n8n environment:\n\n**Google Drive Folders:**\n- `RECEIPTS_UPLOAD_FOLDER_ID` - Where receipts are uploaded\n- `RECEIPTS_PROCESSED_FOLDER_ID` - Archive folder\n\n**Google Sheets:**\n- `GOOGLE_SHEETS_ID` - Your spreadsheet ID\n\n**Slack:**\n- `SLACK_CHANNEL` - Notification channel (e.g., #receipts)\n\n\ud83d\udca1 **Tip:** Get folder/sheet IDs from their URLs",
+                "height": 320,
+                "width": 400,
+                "color": 7
+            },
+            "id": "sticky-env-vars",
+            "name": "Environment Variables",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                -100,
+                -100
+            ]
+        },
+        {
+            "parameters": {
+                "content": "## \ud83d\uddd1\ufe0f File Cleanup Policy\n\n**30-Day Retention:**\nFiles older than 30 days in the processed folder are automatically deleted.\n\n**Flow:**\n1. \u2705 File processed & moved to archive\n2. \u23f3 Kept for 30 days\n3. \ud83d\uddd1\ufe0f Auto-deleted after 30 days\n\n\ud83d\udca1 Modify retention in \"Check File Age (30 days)\" node",
+                "height": 260,
+                "width": 340,
+                "color": 2
+            },
+            "id": "sticky-cleanup",
+            "name": "Cleanup Policy",
+            "type": "n8n-nodes-base.stickyNote",
+            "typeVersion": 1,
+            "position": [
+                2600,
+                420
+            ]
+        }
+    ],
+    "connections": {
+        "Watch for New Receipts": {
+            "main": [
+                [
+                    {
+                        "node": "Download File",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Download File": {
+            "main": [
+                [
+                    {
+                        "node": "Check File Format",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check File Format": {
+            "main": [
+                [
+                    {
+                        "node": "AWS Textract",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Check if HEIC",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check if HEIC": {
+            "main": [
+                [
+                    {
+                        "node": "Convert HEIC to JPEG",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Slack Unsupported Format",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Convert HEIC to JPEG": {
+            "main": [
+                [
+                    {
+                        "node": "AWS Textract",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "AWS Textract": {
+            "main": [
+                [
+                    {
+                        "node": "Parse Receipt Fields",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse Receipt Fields": {
+            "main": [
+                [
+                    {
+                        "node": "Categorize Receipt",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Categorize Receipt": {
+            "main": [
+                [
+                    {
+                        "node": "IF Valid",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "IF Valid": {
+            "main": [
+                [
+                    {
+                        "node": "Clean Data for Sheets",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Slack Failure Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Clean Data for Sheets": {
+            "main": [
+                [
+                    {
+                        "node": "Google Sheets Append",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Slack Notification",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Move to Processed Folder",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Google Sheets Append": {
+            "main": [
+                []
+            ]
+        },
+        "Slack Notification": {
+            "main": [
+                []
+            ]
+        },
+        "Slack Failure Notification": {
+            "main": [
+                [
+                    {
+                        "node": "Move to Processed Folder",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Move to Processed Folder": {
+            "main": [
+                [
+                    {
+                        "node": "Check File Age (30 days)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check File Age (30 days)": {
+            "main": [
+                [
+                    {
+                        "node": "Delete Image",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

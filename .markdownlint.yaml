@@ -1,0 +1,31 @@
+# Markdown linting configuration
+# More lenient rules for documentation
+
+# Line length - allow longer lines for documentation
+MD013:
+  line_length: 250  # Very lenient for docs with long URLs/commands
+  code_blocks: false
+  tables: false
+  headings: false
+
+# Allow emphasis as headings (e.g., **Section Name**)
+MD036: false
+
+# Fenced code blocks - allow without language
+MD040: false
+
+# Ordered list prefixes - allow any style and starting number
+MD029: false
+
+# Allow inline HTML (useful for badges, etc.)
+MD033: false
+
+# Allow duplicate headings
+MD024:
+  siblings_only: true
+
+# Allow bare URLs
+MD034: false
+
+# First line doesn't need to be H1
+MD041: false

@@ -1,0 +1,30 @@
+# YAML linting configuration
+# More lenient for config files with long strings
+
+extends: default
+
+rules:
+  # Allow longer lines (common in config files with URLs, commands, etc.)
+  line-length:
+    max: 200
+    level: warning
+
+  # Don't require document start (---)
+  document-start: disable
+
+  # Allow duplicate keys (sometimes needed)
+  key-duplicates: enable
+
+  # Be lenient with indentation
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
+
+  # Allow trailing spaces
+  trailing-spaces: disable
+
+  # Allow empty values
+  empty-values: disable
+
+  # Comments don't need to be indented
+  comments-indentation: disable

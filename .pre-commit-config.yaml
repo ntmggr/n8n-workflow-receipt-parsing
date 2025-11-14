@@ -1,0 +1,266 @@
+# Pre-commit hooks for n8n workflow development
+# Install: pip install pre-commit
+# Setup: pre-commit install
+# Run manually: pre-commit run --all-files
+
+repos:
+  # General file checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      # JSON validation and formatting
+      - id: check-json
+        name: Validate JSON files
+        files: \.(json)$
+
+      - id: pretty-format-json
+        name: Format JSON files
+        args: ['--autofix', '--indent=4', '--no-sort-keys']
+        files: \.(json)$
+
+      # General file hygiene
+      - id: trailing-whitespace
+        name: Trim trailing whitespace
+        args: [--markdown-linebreak-ext=md]
+
+      - id: end-of-file-fixer
+        name: Fix end of files
+
+      - id: mixed-line-ending
+        name: Fix mixed line endings
+        args: ['--fix=lf']
+
+      - id: check-yaml
+        name: Validate YAML files
+
+      - id: check-merge-conflict
+        name: Check for merge conflicts
+
+      - id: check-added-large-files
+        name: Check for large files
+        args: ['--maxkb=5000']
+
+      - id: detect-private-key
+        name: Detect private keys
+
+  # YAML linting
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.33.0
+    hooks:
+      - id: yamllint
+        name: Lint YAML files
+        args: [--format, parsable, -c, .yamllint.yaml]
+
+  # Markdown linting
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.38.0
+    hooks:
+      - id: markdownlint
+        name: Lint Markdown files
+        args: ['--fix', '--config', '.markdownlint.yaml']
+
+  # Custom workflow validation
+  - repo: local
+    hooks:
+      - id: validate-workflow-structure
+        name: Validate n8n workflow structure
+        entry: python3 -c
+        language: system
+        files: workflow\.json$
+        args:
+          - |
+            import json
+            import sys
+
+            def validate_workflow(file_path):
+                try:
+                    with open(file_path, 'r') as f:
+                        workflow = json.load(f)
+
+                    errors = []
+
+                    # Check required top-level fields
+                    required_fields = ['name', 'nodes', 'connections']
+                    for field in required_fields:
+                        if field not in workflow:
+                            errors.append(f"Missing required field: {field}")
+
+                    # Validate nodes
+                    if 'nodes' in workflow:
+                        if not isinstance(workflow['nodes'], list):
+                            errors.append("'nodes' must be an array")
+                        else:
+                            node_ids = set()
+                            for i, node in enumerate(workflow['nodes']):
+                                # Check required node fields
+                                if 'id' not in node:
+                                    errors.append(f"Node at index {i} missing 'id'")
+                                else:
+                                    # Check for duplicate IDs
+                                    if node['id'] in node_ids:
+                                        errors.append(f"Duplicate node ID: {node['id']}")
+                                    node_ids.add(node['id'])
+
+                                if 'name' not in node:
+                                    errors.append(f"Node at index {i} missing 'name'")
+
+                                if 'type' not in node:
+                                    errors.append(f"Node at index {i} missing 'type'")
+
+                                # Check for hardcoded credentials (should use expressions)
+                                if 'credentials' in node:
+                                    for cred_type, cred_value in node['credentials'].items():
+                                        if isinstance(cred_value, str) and not cred_value.startswith('={{'):
+                                            print(f"⚠️  Warning: Node '{node.get('name')}' has hardcoded credential ID for '{cred_type}'")
+
+                    # Validate connections
+                    if 'connections' in workflow:
+                        if not isinstance(workflow['connections'], dict):
+                            errors.append("'connections' must be an object")
+
+                    if errors:
+                        print(f"❌ Workflow validation failed for {file_path}:")
+                        for error in errors:
+                            print(f"   - {error}")
+                        return 1
+
+                    print(f"✅ Workflow validation passed for {file_path}")
+                    return 0
+
+                except json.JSONDecodeError as e:
+                    print(f"❌ Invalid JSON in {file_path}: {e}")
+                    return 1
+                except Exception as e:
+                    print(f"❌ Error validating {file_path}: {e}")
+                    return 1
+
+            if len(sys.argv) > 1:
+                sys.exit(validate_workflow(sys.argv[1]))
+            sys.exit(0)
+
+      - id: check-sensitive-data
+        name: Check for sensitive data in workflow
+        entry: python3 -c
+        language: system
+        files: workflow\.json$
+        args:
+          - |
+            import json
+            import sys
+            import re
+
+            def check_sensitive_data(file_path):
+                try:
+                    with open(file_path, 'r') as f:
+                        content = f.read()
+                        workflow = json.loads(content)
+
+                    warnings = []
+
+                    # Patterns to detect
+                    patterns = {
+                        'API Key': r'(?i)(api[_-]?key|apikey)\s*[:=]\s*[\'"]?[a-zA-Z0-9_\-]{20,}[\'"]?',
+                        'Access Token': r'(?i)(access[_-]?token|accesstoken)\s*[:=]\s*[\'"]?[a-zA-Z0-9_\-]{20,}[\'"]?',
+                        'Password': r'(?i)(password|passwd|pwd)\s*[:=]\s*[\'"][^\'"]+[\'"]',
+                        'Secret': r'(?i)(secret[_-]?key|secretkey)\s*[:=]\s*[\'"]?[a-zA-Z0-9_\-]{20,}[\'"]?',
+                        'AWS Key': r'AKIA[0-9A-Z]{16}',
+                        'Private Key': r'-----BEGIN.*PRIVATE KEY-----',
+                        'Email': r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b',
+                        'IP Address': r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b',
+                    }
+
+                    for pattern_name, pattern in patterns.items():
+                        matches = re.finditer(pattern, content)
+                        for match in matches:
+                            # Skip if it's using environment variables
+                            if '$env.' in match.group(0) or '={{' in match.group(0):
+                                continue
+                            # Skip common placeholders
+                            if any(placeholder in match.group(0).lower() for placeholder in ['example', 'placeholder', 'your-', 'xxx', 'change-me']):
+                                continue
+                            warnings.append(f"{pattern_name}: {match.group(0)[:50]}...")
+
+                    if warnings:
+                        print(f"⚠️  Potential sensitive data found in {file_path}:")
+                        for warning in warnings:
+                            print(f"   - {warning}")
+                        print("\n💡 Tip: Use environment variables ($env.*) or credential expressions (={{$credentials.*}})")
+                        return 1
+
+                    print(f"✅ No sensitive data detected in {file_path}")
+                    return 0
+
+                except Exception as e:
+                    print(f"⚠️  Error checking sensitive data in {file_path}: {e}")
+                    return 0  # Don't fail on check errors
+
+            if len(sys.argv) > 1:
+                sys.exit(check_sensitive_data(sys.argv[1]))
+            sys.exit(0)
+
+      - id: check-workflow-best-practices
+        name: Check n8n workflow best practices
+        entry: python3 -c
+        language: system
+        files: workflow\.json$
+        args:
+          - |
+            import json
+            import sys
+
+            def check_best_practices(file_path):
+                try:
+                    with open(file_path, 'r') as f:
+                        workflow = json.load(f)
+
+                    suggestions = []
+
+                    # Check for workflow name
+                    if 'name' in workflow:
+                        if len(workflow['name']) < 5:
+                            suggestions.append("Workflow name is too short - use descriptive names")
+
+                    # Check nodes for best practices
+                    if 'nodes' in workflow:
+                        for node in workflow['nodes']:
+                            # Check for descriptive node names
+                            if 'name' in node:
+                                if node['name'].lower() in ['node', 'function', 'code']:
+                                    suggestions.append(f"Node '{node['name']}' has generic name - use descriptive names")
+
+                            # Check for error handling
+                            if node.get('type') == 'n8n-nodes-base.code':
+                                if 'parameters' in node:
+                                    code = str(node['parameters'])
+                                    if 'try' not in code.lower() and 'catch' not in code.lower():
+                                        suggestions.append(f"Code node '{node.get('name')}' missing try-catch error handling")
+
+                            # Check for notes/documentation
+                            if 'notes' not in node or not node['notes']:
+                                if node.get('type') in ['n8n-nodes-base.code', 'n8n-nodes-base.function']:
+                                    suggestions.append(f"Complex node '{node.get('name')}' missing notes/documentation")
+
+                            # Check for environment variables instead of hardcoded values
+                            if 'parameters' in node:
+                                params_str = json.dumps(node['parameters'])
+                                if any(keyword in params_str for keyword in ['"http://', '"https://', 'api.', '.com']):
+                                    if '$env.' not in params_str:
+                                        suggestions.append(f"Node '{node.get('name')}' may have hardcoded URLs - consider using environment variables")
+
+                    if suggestions:
+                        print(f"💡 Best practice suggestions for {file_path}:")
+                        for suggestion in suggestions:
+                            print(f"   - {suggestion}")
+                        # Don't fail, just warn
+                        return 0
+
+                    print(f"✅ Workflow follows best practices")
+                    return 0
+
+                except Exception as e:
+                    print(f"⚠️  Error checking best practices in {file_path}: {e}")
+                    return 0
+
+            if len(sys.argv) > 1:
+                sys.exit(check_best_practices(sys.argv[1]))
+            sys.exit(0)
